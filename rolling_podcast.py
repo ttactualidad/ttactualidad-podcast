@@ -1,5 +1,5 @@
 """Rolling public podcast: the public V1 RSS authorizes every new episode.
-The public GitHub snapshot only enriches the matching published revision.
+The published V1 RSS description is the sole narration source.
 No D1 queries, Windows actions, publication in X, or private credentials.
 """
 import argparse
@@ -23,7 +23,6 @@ from build_podcast import GUID, ORIGIN, MAX_EPISODES, MAX_BYTES
 
 BASE = "https://ttactualidad.github.io/ttactualidad-podcast/"
 RSS = ORIGIN+"/rss/tendencias.xml"
-DOSSIERS = "https://raw.githubusercontent.com/fabricelop/europapress-rss/feature/ttactualidad-v2-clean/v2/ttendencias/state/web-top30.json"
 MADRID = ZoneInfo("Europe/Madrid")
 DAY_CAP = 60
 RUN_CAP = 10
@@ -52,81 +51,6 @@ def clean(text):
 
 def normalized(text):
     return " ".join(re.findall(r"\w+",unicodedata.normalize("NFKC",text).casefold()))
-
-def heading(line):
-    return re.sub(r"^[\s#>*_\-]+|[\s*_:]+$","",line).casefold()
-
-def is_research_process_comment(text):
-    """Do not narrate internal search diagnostics as news."""
-    return bool(re.search(
-        r"\b(?:X\s+(?:result[oó]|est[aá]|fue)\s+inaccesible"
-        r"|b[uú]squedas?\s+(?:directas?\s+|externas?\s+|realizadas?\s+)*"
-        r"(?:en\s+X\s+)?(?:no\s+(?:permitieron|arrojaron)|devolvi[oó]|devolvieron)"
-        r"\s+(?:un\s+error|error|resultados?\s+verificables?|recuperar|localizar|consultar)"
-        r"|(?:no\s+se\s+ha(?:n)?\s+podido|no\s+hemos\s+podido|no\s+he\s+podido|no\s+fue\s+posible)"
-        r"\s+(?:consultar|acceder|localizar|recuperar|leer|verificar|comprobar|determinar)"
-        r"\b[^.!?\n]{0,180}\b(?:X\b|publicaciones\b|posts\b|b[uú]squedas\b|volumen de menciones\b)"
-        r"|(?:tras|despu[eé]s de)\s+(?:realizar|hacer|efectuar)\s+(?:varias\s+)?b[uú]squedas)\b",
-        text, re.I))
-
-
-def clean_supplemental_narrative(text):
-    """Remove only unambiguous method comments, preserving factual caveats."""
-    kept = []
-    for sentence in re.split(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÑ¿¡])", text):
-        if not is_research_process_comment(sentence):
-            kept.append(sentence)
-            continue
-        suffix = re.search(
-            r",\s*aunque\s+(?:no se ha podido|no hemos podido|no fue posible)\s+"
-            r"(?:determinar|consultar|verificar|comprobar|localizar|recuperar)\b[^.!?]*[.!?]?$",
-            sentence, re.I)
-        if suffix and re.search(r"\b(?:podr[íi]a[n]?|quiz[aá]s?|posiblemente|probablemente)\b",
-                                sentence[:suffix.start()], re.I):
-            prefix = sentence[:suffix.start()].strip() + "."
-            if not is_research_process_comment(prefix):
-                kept.append(prefix)
-                continue
-        if re.match(r"^(?:La[s]?\s+b[uú]squedas?|No se ha[n]? podido|No hemos podido|"
-                    r"No he podido|No fue posible|X (?:result[oó]|fue|est[aá]) inaccesible)\b",
-                    sentence, re.I):
-            continue
-        # Do not silently rewrite a mixed factual statement.
-        return ""
-    return " ".join(kept).strip()
-
-
-def spoken_text(brief,dossier):
-    # Fail closed: the public short explanation must match the exact dossier,
-    # not merely the title or the identity of a related news story.
-    if not isinstance(dossier,str) or not normalized(brief) or normalized(brief) not in normalized(dossier):
-        return brief,False
-    research=[]
-    active=False
-    for raw in dossier.splitlines():
-        line=raw.strip()
-        key=heading(line)
-        if re.match(r"^(investigación(?: y contraste(?: de fuentes)?)?|contexto(?: y contraste)?|explicación (?:ampliada|extensa|detallada|larga)|desarrollo(?: de la explicación)?)\s*:?$",key):
-            active=True
-            continue
-        if not active: continue
-        if re.match(r"^(fuentes(?:\b|:)|enlaces(?:\b|:)|referencias(?:\b|:)|hashtags(?:\b|:)|remate(?:\b|:)|estado_|confianza editorial|identificador|revisión|límites de la verificación|no se ha publicado|no se ha modificado|tt_v2|ttactualidad_outbox|conclusión:)",key):
-            # Keep factual uncertainty if expressed in the narrative, but do
-            # not read out source lists or internal operational metadata.
-            break
-        if not line or re.fullmatch(r"\+\d+|Writing|:::+.*|\[\d+\]",line,re.I): continue
-        if re.match(r"^https?://",line): continue
-        line=clean(re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)",r"\1",line))
-        line=re.sub(r"[*_]{1,3}","",line)
-        # Source-only labels, citations and footer lines are not narration.
-        if len(line)<35 or len(line.split())<6 or not re.search(r"[.!?;:]",line): continue
-        line=clean_supplemental_narrative(line)
-        if not line or normalized(line) in normalized(brief): continue
-        research.append(line)
-    extra=" ".join(research).strip()
-    if len(extra)<60 or len(extra)>4500:
-        return brief,False
-    return brief.rstrip()+(" " if brief.endswith((".","!","?")) else ". ")+extra,True
 
 def get(url,limit):
     req=urllib.request.Request(url,headers={"User-Agent":"TTActualidad-Podcast/1.0","Accept":"*/*"})
@@ -216,22 +140,19 @@ def plan():
     print("PLAN_READY",len(old),"existing",len(selected),"new")
 
 
+def narration_text(row):
+    """Use the full published description, adding only the spoken title if needed."""
+    text=row["text"]
+    title=re.sub(r":\s*por qué es tendencia$","",row["title"],flags=re.I).lstrip("#").strip()
+    if title and not normalized(text).startswith(normalized(title)):
+        text=title.rstrip(". ")+". "+text
+    return text
+
+
 def main():
     if Path("changed.txt").read_text().strip()!="yes": return
     data=json.loads(Path("plan.json").read_text(encoding="utf-8"))
     old,selected=data["old"],data["selected"]
-    # Public source only, and only if the source text matches the RSS item.
-    dossiers={}
-    if selected:
-        try:
-            raw=json.loads(get(DOSSIERS,2_000_000))
-            for item in raw.get("items",[]):
-                if item.get("status")!="explicada" or item.get("re_in_progress") is True: continue
-                rev=item.get("revision")
-                if isinstance(rev,int) and rev>0:
-                    dossiers[f'ttactualidad:tendencia:{item.get("trend_id")}:r{rev}']=item.get("explanation","")
-        except Exception as exc:
-            print("DOSSIER_UNAVAILABLE",type(exc).__name__)
     CACHE.mkdir(exist_ok=True)
     SOURCE.mkdir()
     total=sum(x["bytes"] for x in old.values())
@@ -239,15 +160,8 @@ def main():
     for row in old.values():
         path=recover_audio(row)
         shutil.copyfile(path,SOURCE/row["audio"])
-    long_count=0
     for row in selected:
-        text,is_long=spoken_text(row["text"],dossiers.get(row["guid"],""))
-        # The title is already available in the podcast player; a short spoken
-        # title is helpful but do not repeat the literal "por qué es tendencia".
-        title=re.sub(r":\s*por qué es tendencia$","",row["title"],flags=re.I).lstrip("#")
-        if not normalized(text).startswith(normalized(title)):
-            text=title.rstrip(". ")+". "+text
-        row["text"]=text
+        row["text"]=narration_text(row)
         path=synthesize(row)
         if total+row["bytes"]>MAX_BYTES:
             path.unlink(missing_ok=True)
@@ -256,15 +170,14 @@ def main():
         total+=row["bytes"]
         old[row["guid"]]=row
         shutil.copyfile(path,SOURCE/row["audio"])
-        long_count+=int(is_long)
-        print("EPISODE_OK",row["guid"],"long" if is_long else "brief",row["seconds"],row["bytes"])
+        print("EPISODE_OK",row["guid"],"rss",row["seconds"],row["bytes"])
     # Keep only audio files belonging to the new seven-day manifest in cache.
     active={row["audio"] for row in old.values()}
     for path in CACHE.glob("*.mp3"):
         if path.name not in active: path.unlink()
     (SOURCE/"manifest.json").write_text(json.dumps(list(old.values()),ensure_ascii=False,indent=2),encoding="utf-8")
     Path("changed.txt").write_text("yes")
-    print("ROLLING_READY",len(old),"episodes",long_count,"new long",total,"bytes")
+    print("ROLLING_READY",len(old),"episodes",total,"bytes")
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
