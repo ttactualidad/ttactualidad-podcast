@@ -25,7 +25,7 @@ BASE = "https://ttactualidad.github.io/ttactualidad-podcast/"
 RSS = ORIGIN+"/rss/tendencias.xml"
 MADRID = ZoneInfo("Europe/Madrid")
 DAY_CAP = 60
-RUN_CAP = 10
+RUN_CAP = 30
 CACHE = Path("audio-cache")
 SOURCE = Path("rolling")
 
@@ -117,20 +117,30 @@ def synthesize(row):
     if not 0<row["seconds"]<=1200 or not 1024<=row["bytes"]<=10_000_000: raise ValueError("Invalid new audio")
     return path
 
+def select_new(old,incoming):
+    """Newest first, one bounded batch; retain existing daily and storage guards."""
+    daily=Counter(date_of(x["date"]).astimezone(MADRID).date() for x in old.values())
+    selected=[]
+    remaining=0
+    for row in sorted(incoming.values(),key=lambda x:date_of(x["date"]),reverse=True):
+        day=date_of(row["date"]).astimezone(MADRID).date()
+        if row["guid"] in old or daily[day]>=DAY_CAP: continue
+        if len(selected)>=RUN_CAP or len(old)+len(selected)>=MAX_EPISODES:
+            remaining+=1
+            continue
+        selected.append(row)
+        daily[day]+=1
+    return selected,remaining
+
+
 def plan():
     now=datetime.now(timezone.utc)
     # Read public feed first. Any outage aborts, never overwrites the live podcast.
     old,old_count=read_feed(get(BASE+"feed.xml",2_000_000),now,previous=True)
     incoming,_=read_feed(get(RSS,2_000_000),now)
     if not incoming: raise ValueError("Source feed empty; preserve existing podcast")
-    daily=Counter(date_of(x["date"]).astimezone(MADRID).date() for x in old.values())
-    selected=[]
-    for row in sorted(incoming.values(),key=lambda x:date_of(x["date"]),reverse=True):
-        day=date_of(row["date"]).astimezone(MADRID).date()
-        if row["guid"] in old or daily[day]>=DAY_CAP: continue
-        if len(selected)>=RUN_CAP or len(old)+len(selected)>=MAX_EPISODES: break
-        selected.append(row)
-        daily[day]+=1
+    selected,remaining=select_new(old,incoming)
+    print("PODCAST_BACKLOG",remaining,"eligible after selected batch")
     if not selected and old_count==len(old):
         print("PODCAST_UNCHANGED")
         Path("changed.txt").write_text("no")
