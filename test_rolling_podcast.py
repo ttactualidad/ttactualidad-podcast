@@ -1,6 +1,6 @@
 import unittest
-from rolling_podcast import narration_text,read_feed,BASE,ORIGIN,filename
-from datetime import datetime,timezone
+from rolling_podcast import narration_text,read_feed,BASE,ORIGIN,filename,select_new,RUN_CAP,DAY_CAP,MAX_EPISODES
+from datetime import datetime,timezone,timedelta
 from email.utils import format_datetime
 import xml.etree.ElementTree as ET
 
@@ -29,5 +29,34 @@ class PodcastTest(unittest.TestCase):
         self.assertEqual(len(rows),1)
     def test_filename_matches_existing_feed(self):
         self.assertRegex(filename("ttactualidad:tendencia:trv2-"+"a"*24+":r1"),r"^[a-f0-9]{24}\.mp3$")
+    def _row(self, i, dt):
+        guid=f"ttactualidad:tendencia:trv2-{i:024x}:r1"
+        return {"guid":guid,"date":format_datetime(dt,usegmt=True)}
+
+    def test_batch_cap_preserves_priority_and_reports_backlog(self):
+        now=datetime(2026,12,12,12,tzinfo=timezone.utc)
+        rows=[self._row(i,now-timedelta(minutes=i)) for i in range(40)]
+        old={rows[0]["guid"]:rows[0]}
+        selected,remaining=select_new(old,{r["guid"]:r for r in rows})
+        self.assertEqual(len(selected),RUN_CAP)
+        self.assertEqual(selected,rows[1:RUN_CAP+1])
+        self.assertEqual(remaining,39-RUN_CAP)
+
+    def test_daily_cap_and_existing_guid(self):
+        now=datetime(2026,12,12,12,tzinfo=timezone.utc)
+        rows=[self._row(i,now-timedelta(seconds=i)) for i in range(DAY_CAP+2)]
+        old={r["guid"]:r for r in rows[:DAY_CAP-1]}
+        selected,remaining=select_new(old,{r["guid"]:r for r in rows})
+        self.assertEqual(selected,[rows[DAY_CAP-1]])
+        self.assertEqual(remaining,0)
+
+    def test_total_cap(self):
+        now=datetime(2026,12,12,12,tzinfo=timezone.utc)
+        oldrows=[self._row(i,now-timedelta(days=i//DAY_CAP+1)) for i in range(MAX_EPISODES-1)]
+        rows=[self._row(1000+i,now-timedelta(seconds=i)) for i in range(3)]
+        selected,remaining=select_new({r["guid"]:r for r in oldrows},{r["guid"]:r for r in rows})
+        self.assertEqual(selected,[rows[0]])
+        self.assertEqual(remaining,2)
+
 if __name__=="__main__":
     unittest.main()
