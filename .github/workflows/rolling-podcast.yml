@@ -1,77 +1,39 @@
-name: TTActualidad - actualización de podcast
+# TTActualidad podcast retirement: no schedule, dispatch, or episode production.
+name: TTActualidad - retirada definitiva del podcast
 on:
-  workflow_dispatch:
-  schedule:
-    - cron: '7,22,37,52 * * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/rolling-podcast.yml','rolling_podcast.py','test_rolling_podcast.py']
+    paths: ['.github/workflows/rolling-podcast.yml']
 permissions:
   contents: read
 concurrency:
   group: ttactualidad-podcast-pages
   cancel-in-progress: false
 jobs:
-  build:
+  retire:
+    if: github.event.head_commit.message == 'Retirar RSS y audio publico TTActualidad 2026-12-23'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      changed: ${{ steps.build.outputs.changed }}
-      digest: ${{ steps.build.outputs.digest }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Pruebas de privacidad y caducidad
-        run: python -m unittest -v test_rolling_podcast.py
-      - name: Comprobar novedades y caducidad
-        id: plan
+      - name: Preparar sitio retirado sin episodios ni audios
         run: |
-          python rolling_podcast.py --plan
-          echo "changed=$(cat changed.txt)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        if: steps.plan.outputs.changed == 'yes'
-        with:
-          path: audio-cache
-          key: podcast-audio-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            podcast-audio-v1-
-      - name: Preparar motor local y codificador
-        if: steps.plan.outputs.changed == 'yes'
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
-          python -m pip install --disable-pip-version-check piper-tts==1.8.0
-          python -m piper.download_voices es_ES-davefx-medium
-      - name: Construir actualización sin duplicados
-        id: build
-        run: |
-          python rolling_podcast.py --generate
-          echo "changed=$(cat changed.txt)" >> "$GITHUB_OUTPUT"
-          if [ "$(cat changed.txt)" = yes ]; then
-            python build_podcast.py --source rolling --output site --base https://ttactualidad.github.io/ttactualidad-podcast/
-            echo "digest=$(sha256sum site/feed.xml | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Conservar caché de audios solo si cambia el podcast
-        if: steps.build.outputs.changed == 'yes'
-        uses: actions/cache/save@v4
-        with:
-          path: audio-cache
-          key: podcast-audio-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Preparar publicación de cambios
-        if: steps.build.outputs.changed == 'yes' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.event.head_commit.message == 'Activar podcast continuo de tendencias cada quince minutos'))
-        uses: actions/upload-pages-artifact@v3
+          mkdir -p site
+          cat > site/index.html <<'EOF'
+          <!doctype html><html lang="es"><meta charset="utf-8"><title>Podcast retirado</title><h1>Podcast de TTActualidad retirado</h1><p>El podcast y su archivo ya no están disponibles. <a href="https://ttactualidad.rainyraven22.chatgpt.site/">Consulta las tendencias en TTActualidad.</a></p></html>
+          EOF
+          cat > site/feed.xml <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <rss version="2.0"><channel><title>TTActualidad Tendencias (retirado)</title><link>https://ttactualidad.rainyraven22.chatgpt.site/</link><description>Podcast retirado definitivamente; no se publicarán nuevos episodios.</description><language>es-ES</language></channel></rss>
+          EOF
+          test "$(find site -type f | wc -l)" -eq 2
+          ! grep -q '<item>' site/feed.xml
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: site
           retention-days: 1
   deploy:
-    needs: build
-    if: needs.build.outputs.changed == 'yes' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.event.head_commit.message == 'Activar podcast continuo de tendencias cada quince minutos'))
+    needs: retire
+    if: github.event.head_commit.message == 'Retirar RSS y audio publico TTActualidad 2026-12-23'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -81,40 +43,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Actualizar únicamente podcast público
+      - name: Retirar archivo publico del podcast
         id: deployment
         uses: actions/deploy-pages@v4
-      - name: Validar RSS público y audios
-        env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-          EXPECTED_SHA: ${{ needs.build.outputs.digest }}
-        run: |
-          python - <<'PY'
-          import time,os,hashlib,urllib.request,xml.etree.ElementTree as ET
-          from datetime import datetime,timezone,timedelta
-          from email.utils import parsedate_to_datetime
-          base=os.environ['PAGE_URL'].rstrip('/')+'/'
-          for attempt in range(6):
-              try:
-                  with urllib.request.urlopen(base+'feed.xml',timeout=15) as r:
-                      raw=r.read(2000000)
-                  assert hashlib.sha256(raw).hexdigest()==os.environ['EXPECTED_SHA'], 'RSS anterior o incompleto'
-                  feed=ET.fromstring(raw)
-                  items=feed.findall('./channel/item')
-                  assert 1<=len(items)<=420
-                  assert len({x.findtext('guid') for x in items})==len(items)
-                  for item in items:
-                      assert parsedate_to_datetime(item.findtext('pubDate'))>=datetime.now(timezone.utc)-timedelta(days=7,minutes=5)
-                      e=item.find('enclosure')
-                      assert e.get('url').startswith(base+'audio/')
-                  for item in items[:3]:
-                      e=item.find('enclosure')
-                      with urllib.request.urlopen(urllib.request.Request(e.get('url'),headers={'Range':'bytes=0-1023'}),timeout=15) as r:
-                          assert r.status==206 and len(r.read(2048))==1024
-                  print('PODCAST_PUBLIC_OK',len(items),base+'feed.xml')
-                  break
-              except Exception as exc:
-                  if attempt==5: raise
-                  print('Waiting for Pages propagation',type(exc).__name__)
-                  time.sleep(5)
-          PY
